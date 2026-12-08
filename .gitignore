@@ -1,0 +1,12 @@
+.DS_Store
+/build/
+/dist/
+/node_modules/
+*.app/
+*.zip
+.env
+.env.*
+!.env.example
+*.log
+state.json
+state.previous.json

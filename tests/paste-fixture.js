@@ -1,0 +1,2 @@
+// Synthetic regression input (not real business data): empty note columns between ROI and the last five metrics.
+module.exports = '| 80 | 400 | 0.2 | 60 | 75% | 68 | 85% |     |    |     |    |    |    |     | 1000 | 2.5 | $0.17&#x20; | ($12) | $68&#x20; |\n| :---: | :-: | :--: | :---: | :----: | :---: | :----: | :-: | :- | :-: | :- | :- | :- | :-: | :-: | :--: | :---------: | :------: | :----------: |';

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>运营分析助手</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="core.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark">↗</span><div><strong>运营分析助手<span>·</span></strong><small>把每日数字，变成下一步行动</small></div></div>
+      <button class="button add-product" id="add-product"><span>＋</span>添加产品</button>
+      <div class="sidebar-label">我的产品 <span id="product-count">0</span></div>
+      <nav id="product-list" aria-label="产品列表"></nav>
+      <div class="sidebar-bottom"><button class="nav-button" id="open-settings"><span>⚙</span>设置与 AI</button><div id="sidebar-model" class="model-caption">尚未配置 AI</div><div class="local-badge"><span></span>数据保存在本机</div></div>
+    </aside>
+    <main id="main-content"><div class="loading">正在读取本机数据…</div></main>
+  </div>
+  <div id="modal-root"></div>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
