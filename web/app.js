@@ -11,7 +11,7 @@ const fmt=(value,key,product)=>C.format(value,C.FIELDS.find(f=>f.key===key),mone
 let state={version:1,products:[],profiles:[],reports:[],activeProductId:null,activeProfileId:null};
 let settingsSaving=false;
 let route='products',settingsId=null,settingsDraft=null,settingsModelTimer=null,modelSequence=0;
-let editor=null,analysisBusy=false,analysisRequest=null,currentReportId=null,toastTimer,saveQueue=Promise.resolve();
+let editor=null,analysisBusy=false,analysisRequest=null,currentReportId=null,toastTimer,saveQueue=Promise.resolve(),mutationQueue=Promise.resolve();
 const pending=new Map();
 window.DesktopBridge={receive(message){const entry=pending.get(message.id);if(!entry)return;pending.delete(message.id);message.error?entry.reject(Error(message.error)):entry.resolve(message.result);}};
 function native(action,payload={}){
@@ -29,7 +29,7 @@ async function persist(){
   const snapshot=JSON.parse(JSON.stringify(state));
   const task=saveQueue.catch(()=>{}).then(()=>native('save',{state:snapshot}));saveQueue=task;return task;
 }
-async function transaction(change){const before=JSON.parse(JSON.stringify(state));try{change();await persist();}catch(error){state=before;throw error;}}
+function transaction(change){const task=mutationQueue.catch(()=>{}).then(async()=>{const before=JSON.parse(JSON.stringify(state));try{change();await persist();}catch(error){state=before;throw error;}});mutationQueue=task;return task;}
 function activeProduct(){return state.products.find(p=>p.id===state.activeProductId)||null;}
 function activeProfile(){return state.profiles.find(p=>p.id===state.activeProfileId)||null;}
 function profileName(profile){return profile?`${profile.name} · ${profile.model||'未选择模型'}`:'未配置AI · 使用基础分析';}
@@ -39,7 +39,7 @@ function profileOptions(){return `<option value="">基础分析（不调用AI）
 function renderSidebar(){
   $('#product-count').textContent=state.products.length;
   $('#product-list').innerHTML=state.products.map(p=>`<button class="product-nav ${route==='products'&&p.id===state.activeProductId?'active':''}" data-product="${esc(p.id)}"><span class="product-avatar">${esc(p.name.slice(0,1).toUpperCase())}</span><span><strong>${esc(p.name)}</strong><small>${p.records.length} 天记录 · ${esc(p.currency||'USD')}</small></span></button>`).join('');
-  $$('[data-product]').forEach(button=>button.addEventListener('click',async()=>{if(!mayLeaveSettings())return;state.activeProductId=button.dataset.product;route='products';currentReportId=null;render();try{await persist();}catch(error){toast('产品选择未能保存：'+errorText(error));}}));
+  $$('[data-product]').forEach(button=>button.addEventListener('click',async()=>{if(!mayLeaveSettings())return;const id=button.dataset.product;try{await transaction(()=>{state.activeProductId=id;});route='products';currentReportId=null;render();}catch(error){toast('产品选择未能保存：'+errorText(error));}}));
   $('#sidebar-model').textContent=activeProfile()?profileName(activeProfile()):'尚未选择 AI';
   $('#open-settings').classList.toggle('active',route==='settings');
 }
@@ -76,7 +76,7 @@ function renderProduct(){
   <div id="report-view">${report?renderReport(report,product):'<div class="analysis-placeholder">确认数据后点击“开始分析”，查看总体表现、逐项变化和排查建议。未配置 AI 时也可生成基础分析。</div>'}</div></section>`;
   on('#new-day','click',()=>openEditor(product));on('#table-next','click',()=>openEditor(product));on('#export-csv','click',()=>exportCSV(product));
   on('#start-analysis','click',()=>runAnalysis(product,Number($('#analysis-range').value)));
-  on('#analysis-profile','change',async event=>{state.activeProfileId=event.target.value||null;renderSidebar();try{await persist();}catch(error){toast(errorText(error));}});
+  on('#analysis-profile','change',async event=>{const id=event.target.value||null;try{await transaction(()=>{state.activeProfileId=id;});renderSidebar();const report=selectedReport(product);if(report)refreshWorkspace(report.id);}catch(error){toast(errorText(error));$('#analysis-profile').value=state.activeProfileId||'';}});
   on('#cancel-analysis','click',cancelAnalysis);bindReportControls(product);
 }
 function deltaLabel(change,field,product){
@@ -106,17 +106,29 @@ function renderReport(report,product){
     <div class="table-scroll"><table class="comparison-table"><thead><tr><th>指标</th><th>最新一天</th><th>上次记录</th><th>变化</th><th>解读</th></tr></thead><tbody>${C.FIELDS.map((f,i)=>{const change=d.comparison[i];return `<tr><td>${esc(f.label)}</td><td>${esc(C.format(change.current,f,moneySymbol(product)))}</td><td>${esc(C.format(change.previous,f,moneySymbol(product)))}</td><td>${esc(deltaLabel(change,f,product))}</td><td>${f.kind==='text'?'备注项':esc(judgement(change,f))}</td></tr>`;}).join('')}</tbody></table></div>
     <div class="report-title"><h3>${report.aiText?'AI 分析与运营建议':'优先排查方向'}</h3><span class="small muted">${esc(report.model||'本机计算')}</span></div>
     ${report.aiText?`<div class="ai-text">${renderSafeText(report.aiText)}</div>`:`${report.aiError?`<div class="notice warning">AI 分析未完成：${esc(report.aiError)}。以下为基础分析。</div>`:''}<ul class="advice-list">${local.actions.map(a=>`<li>${esc(a)}</li>`).join('')}</ul>${!report.model?'<div class="notice">在“设置与 AI”填写 API 地址和密钥后，可使用模型生成更完整的解读。</div>':''}`}
+    ${renderWorkspace(report,product)}
     <div class="limitations">${local.limits.map(t=>`<p>${esc(t)}</p>`).join('')}<p>近3天有${d.near3.count}条记录；近7天有${d.near7.count}条记录。比例指标按匹配数据的汇总分子÷汇总分母计算。</p></div>
     ${history.length>1?`<div class="report-history"><label class="small muted">历史报告 <select id="report-history">${[...history].reverse().map(r=>`<option value="${esc(r.id)}" ${r.id===report.id?'selected':''}>${esc(r.createdAt)} · ${esc(r.data.latest.date)}</option>`).join('')}</select></label></div>`:''}
     <div class="row spread space-top"><span class="small muted">继续记录，才能识别持续变化</span><button class="button primary" id="report-next">＋ 填写下一天</button></div></div>`;
 }
 function renderSafeText(text){
-  return String(text).split(/\n{2,}/).map(block=>{
-    if(/^#{1,4}\s/.test(block))return `<h3>${esc(block.replace(/^#{1,4}\s*/,''))}</h3>`;
-    if(block.split('\n').every(line=>/^\s*[-*]\s/.test(line)))return '<ul>'+block.split('\n').map(line=>`<li>${esc(line.replace(/^\s*[-*]\s/,''))}</li>`).join('')+'</ul>';
-    return '<p>'+esc(block).replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')+'</p>';
-  }).join('');
+  const inline=value=>esc(value).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>');
+  const lines=String(text).split(/\r?\n/),out=[];
+  const cells=line=>line.trim().replace(/^\|/,'').replace(/\|$/,'').split('|').map(value=>value.trim());
+  for(let i=0;i<lines.length;){
+    const line=lines[i];if(!line.trim()){i++;continue;}
+    if(/^\s*```/.test(line)){const code=[];i++;while(i<lines.length&&!/^\s*```/.test(lines[i]))code.push(lines[i++]);if(i<lines.length)i++;out.push('<pre><code>'+esc(code.join('\n'))+'</code></pre>');continue;}
+    if(line.includes('|')&&i+1<lines.length&&cells(lines[i+1]).every(c=>/^:?-{3,}:?$/.test(c))){
+      const header=cells(line),rows=[];i+=2;while(i<lines.length&&lines[i].trim()&&lines[i].includes('|'))rows.push(cells(lines[i++]));
+      out.push('<div class="table-scroll"><table class="workspace-table"><thead><tr>'+header.map(c=>'<th>'+inline(c)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+header.map((_,index)=>'<td>'+inline(row[index]||'')+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>');continue;
+    }
+    if(/^#{1,6}\s/.test(line)){out.push('<h3>'+inline(line.replace(/^#{1,6}\s*/,''))+'</h3>');i++;continue;}
+    if(/^\s*(?:[-*]|\d+[.)、])\s/.test(line)){const ordered=/^\s*\d/.test(line),items=[];while(i<lines.length&&(ordered?/^\s*\d+[.)、]\s/:/^\s*[-*]\s/).test(lines[i]))items.push('<li>'+inline(lines[i++].replace(/^\s*(?:[-*]|\d+[.)、])\s/,''))+'</li>');const tag=ordered?'ol':'ul';out.push('<'+tag+'>'+items.join('')+'</'+tag+'>');continue;}
+    out.push('<p>'+inline(line)+'</p>');i++;
+  }
+  return out.join('');
 }
+
 function trendChart(data,product){
   if(data.records.length<2)return '';
   const rows=data.records,values=rows.flatMap(r=>[r.values.spend,r.values.revenue]).filter(v=>v!==null);if(!values.length)return '';
@@ -128,9 +140,10 @@ function trendChart(data,product){
   return `<div class="mini-chart"><div class="chart-legend"><span>收入</span><span>广告消耗</span><small>金额（${esc(moneySymbol(product))}）</small></div><svg viewBox="0 0 ${width} ${height+12}" role="img" aria-label="近期每日收入与广告消耗趋势"><line x1="55" y1="${height-24}" x2="615" y2="${height-24}" stroke="#dce5ec"/><text x="4" y="25" fill="#728292" font-size="10">${max.toFixed(0)}</text><text x="17" y="${height-20}" fill="#728292" font-size="10">${min.toFixed(0)}</text>${series.map(([key,color])=>{let path='',pen=false;for(const r of rows){if(r.values[key]===null){pen=false;continue;}path+=(pen?'L':'M')+x(r).toFixed(2)+','+y(r.values[key]).toFixed(2);pen=true;}return `<path d="${path}" fill="none" stroke="${color}" stroke-width="2"/>`+rows.filter(r=>r.values[key]!==null).map(r=>`<circle cx="${x(r)}" cy="${y(r.values[key])}" r="3" fill="${color}"><title>${esc(r.date+' '+key+': '+r.values[key])}</title></circle>`).join('');}).join('')}<text x="55" y="${height+2}" fill="#728292" font-size="10">${esc(rows[0].date)}</text><text x="615" y="${height+2}" fill="#728292" font-size="10" text-anchor="end">${esc(rows.at(-1).date)}</text></svg></div>`;
 }
 function bindReportControls(product){
+  bindWorkspace(selectedReport(product));
   on('#report-next','click',()=>openEditor(product));
   on('#report-history','change',event=>{currentReportId=event.target.value;renderProduct();});
-  on('#export-report','click',async()=>{const report=state.reports.find(r=>r.id===currentReportId&&r.productId===product.id)||[...state.reports].reverse().find(r=>r.productId===product.id);if(!report)return;const text=`# ${product.name} 运营分析\n\n截至：${report.data.latest.date}\n生成时间：${report.createdAt}\n\n${report.local.summary}\n\n`+C.FIELDS.map((f,i)=>{const c=report.data.comparison[i];return `${f.label}：${C.format(c.current,f,moneySymbol(product))}；变化：${deltaLabel(c,f,product)}`;}).join('\n')+'\n\n'+(report.aiText||report.local.actions.join('\n'))+'\n\n'+report.local.limits.join('\n');try{if(await native('export',{name:`${safeFilename(product.name)}-${report.data.latest.date}-分析.md`,content:text}))toast('报告已导出');}catch(error){toast(errorText(error));}});
+  on('#export-report','click',async()=>{const report=state.reports.find(r=>r.id===currentReportId&&r.productId===product.id)||[...state.reports].reverse().find(r=>r.productId===product.id);if(!report)return;const text=`# ${product.name} 运营分析\n\n截至：${report.data.latest.date}\n生成时间：${report.createdAt}\n\n${report.local.summary}\n\n`+C.FIELDS.map((f,i)=>{const c=report.data.comparison[i];return `${f.label}：${C.format(c.current,f,moneySymbol(product))}；变化：${deltaLabel(c,f,product)}`;}).join('\n')+'\n\n'+(report.aiText||report.local.actions.join('\n'))+'\n\n'+report.local.limits.join('\n')+(workspaceView(report).turns.length?'\n\n# AI 工作区\n\n'+workspaceMarkdown(report):'');try{if(await native('export',{name:`${safeFilename(product.name)}-${report.data.latest.date}-分析.md`,content:text}))toast('报告已导出');}catch(error){toast(errorText(error));}});
 }
 function showModal(html){$('#modal-root').innerHTML=`<div class="modal-backdrop">${html}</div>`;const modal=$('#modal-root .modal');modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');modal.setAttribute('aria-label',$('h2',modal)?.textContent||'填写数据');$$('[data-close]',modal).forEach(el=>el.addEventListener('click',closeModal));setTimeout(()=>$('input,button,textarea,select',modal)?.focus(),0);}
 function closeModal(){if(editor?.busy){toast('正在识别或保存，请稍候');return;}if(editor?.dirty&&!window.confirm('尚未确认的数据不会成为正式记录。确定关闭吗？'))return;editor=null;$('#modal-root').innerHTML='';}
@@ -214,7 +227,7 @@ async function saveEntries(){
   const warnings=rows.flatMap(row=>C.consistency(row.values));
   if(warnings.length&&!window.confirm('部分指标与表内公式不一致。请确认是统计口径差异且已经核对：\n\n'+warnings.slice(0,5).join('\n')+'\n\n仍然确认保存吗？'))return;
   setEditorBusy(true,'正在保存到本机…','save');
-  try{await transaction(()=>{for(const row of rows)product.records.push({...row,id:uid(),confirmedAt:new Date().toISOString()});product.records.sort((a,b)=>a.date.localeCompare(b.date));});editor=null;$('#modal-root').innerHTML='';render();toast(`已确认保存 ${rows.length} 天数据`);}catch(error){setEditorBusy(false);entryStatus('保存未完成：'+errorText(error),true);}
+  try{await transaction(()=>{const target=state.products.find(p=>p.id===product.id);if(!target)throw Error('找不到这个产品');const confirmed=C.validateRows(rows,target.records);for(const row of confirmed)target.records.push({...row,id:uid(),confirmedAt:new Date().toISOString()});target.records.sort((a,b)=>a.date.localeCompare(b.date));});editor=null;$('#modal-root').innerHTML='';render();toast(`已确认保存 ${rows.length} 天数据`);}catch(error){setEditorBusy(false);entryStatus('保存未完成：'+errorText(error),true);}
 }
 async function runAnalysis(product,days){
   if(analysisBusy)return;
@@ -228,7 +241,7 @@ async function runAnalysis(product,days){
       aiText=await modelText(profile,system,JSON.stringify({analysis:data,calculatedSummary:local,metricDefinitions:C.FIELDS.map(f=>({key:f.key,label:f.label,unit:f.unit}))}),{maxTokens:Number(profile.maxTokens)||8000,track:true});
     }catch(error){aiError=errorText(error);if(aiError.includes('取消')){analysisBusy=false;analysisRequest=null;renderProduct();toast('分析已取消，数据保持原样');return;}}
   }
-  const report={id:uid(),productId:product.id,createdAt:new Date().toLocaleString('zh-CN'),data,local,aiText:aiText.slice(0,100000),aiError,model:profile?.model||''};
+  const report={id:uid(),productId:product.id,createdAt:new Date().toLocaleString('zh-CN'),data,local,aiText:aiText.slice(0,100000),aiError,model:profile?.model||'',profileId:profile?.id||null,workspace:{turns:[]}};
   try{await transaction(()=>state.reports.push(report));currentReportId=report.id;toast(aiText?'分析完成，报告已保存':aiError?'AI未完成，已保存基础分析':'基础分析已生成并保存');}catch(error){toast('报告未能保存：'+errorText(error));}
   analysisBusy=false;analysisRequest=null;if(route==='products')renderProduct();
 }
@@ -326,7 +339,7 @@ async function importBackup(){
   try{const text=await native('import');if(!text)return;const backup=JSON.parse(text);if(backup.format!=='ops-insight-backup'||backup.version!==1||!Array.isArray(backup.products)||backup.products.length>500)throw Error('不是受支持的运营分析助手备份');
     const imported=backup.products.map(p=>{if(typeof p.name!=='string'||!p.name.trim()||!Array.isArray(p.records))throw Error('备份中的产品格式无效');const rows=C.validateRows(p.records);return {id:uid(),name:p.name.trim().slice(0,80),currency:['USD','CNY'].includes(p.currency)?p.currency:'USD',records:rows.map(r=>({...r,id:uid(),confirmedAt:new Date().toISOString()})),createdAt:new Date().toISOString(),oldId:p.id};});
     if(!window.confirm(`将新增导入 ${imported.length} 个产品、${imported.reduce((s,p)=>s+p.records.length,0)} 天数据。同名产品会加“导入”后缀，已有数据不会覆盖。确认导入吗？`))return;
-    await transaction(()=>{const mapping=new Map();for(const p of imported){mapping.set(p.oldId,p.id);delete p.oldId;let name=p.name,suffix=1;while(state.products.some(x=>x.name===name))name=p.name+`（导入${suffix++}）`;p.name=name;state.products.push(p);}if(!state.activeProductId)state.activeProductId=imported[0]?.id;for(const r of (Array.isArray(backup.reports)?backup.reports:[]).slice(0,2000)){if(!r||!mapping.has(r.productId)||!C.normalizeDate(r.data?.latest?.date)||typeof r.createdAt!=='string')continue;const product=state.products.find(p=>p.id===mapping.get(r.productId));const records=product.records.filter(row=>row.date<=r.data.latest.date);if(!records.length)continue;const days=[0,7,14,30].includes(r.data.rangeDays)?r.data.rangeDays:7;const data=C.analysisData({...product,records},days);state.reports.push({id:uid(),productId:product.id,createdAt:r.createdAt.slice(0,100),data,local:C.localSummary(data),aiText:typeof r.aiText==='string'?r.aiText.slice(0,100000):'',aiError:'',model:typeof r.model==='string'?r.model.slice(0,300):''});}});
+    await transaction(()=>{const mapping=new Map();for(const p of imported){mapping.set(p.oldId,p.id);delete p.oldId;let name=p.name,suffix=1;while(state.products.some(x=>x.name===name))name=p.name+`（导入${suffix++}）`;p.name=name;state.products.push(p);}if(!state.activeProductId)state.activeProductId=imported[0]?.id;for(const r of (Array.isArray(backup.reports)?backup.reports:[]).slice(0,2000)){if(!r||!mapping.has(r.productId)||!C.normalizeDate(r.data?.latest?.date)||typeof r.createdAt!=='string')continue;const product=state.products.find(p=>p.id===mapping.get(r.productId));const records=product.records.filter(row=>row.date<=r.data.latest.date);if(!records.length)continue;const days=[0,7,14,30].includes(r.data.rangeDays)?r.data.rangeDays:7;const data=C.analysisData({...product,records},days);state.reports.push({id:uid(),productId:product.id,createdAt:r.createdAt.slice(0,100),data,local:C.localSummary(data),aiText:typeof r.aiText==='string'?r.aiText.slice(0,100000):'',aiError:'',model:typeof r.model==='string'?r.model.slice(0,300):'',workspace:C.normalizeWorkspace(r.workspace,true)});}});
     renderSidebar();toast('备份已导入，AI密钥保持本机配置');
   }catch(error){toast('导入未完成：'+errorText(error));}
 }
@@ -336,4 +349,4 @@ document.addEventListener('keydown',event=>{
 });
 on('#add-product','click',openProductModal);
 on('#open-settings','click',()=>{if(!mayLeaveSettings())return;route='settings';settingsId=null;settingsDraft=null;render();});
-(async()=>{try{const loaded=await native('load');if(loaded.version!==1||!Array.isArray(loaded.products)||!Array.isArray(loaded.profiles))throw Error('本地数据格式异常，请恢复备份');state={...state,...loaded};state.reports=Array.isArray(state.reports)?state.reports:[];if(!activeProduct())state.activeProductId=state.products[0]?.id||null;render();}catch(error){$('#main-content').innerHTML=`<div class="empty-state"><h2>读取本机数据失败</h2><p>${esc(errorText(error))}</p><p>原始数据保持不变。请先备份本机数据文件，再恢复。</p></div>`;}})();
+(async()=>{try{const loaded=await native('load');if(loaded.version!==1||!Array.isArray(loaded.products)||!Array.isArray(loaded.profiles))throw Error('本地数据格式异常，请恢复备份');state={...state,...loaded};state.reports=(Array.isArray(state.reports)?state.reports:[]).map(report=>({...report,workspace:C.normalizeWorkspace(report.workspace,true)}));if(!activeProduct())state.activeProductId=state.products[0]?.id||null;render();}catch(error){$('#main-content').innerHTML=`<div class="empty-state"><h2>读取本机数据失败</h2><p>${esc(errorText(error))}</p><p>原始数据保持不变。请先备份本机数据文件，再恢复。</p></div>`;}})();

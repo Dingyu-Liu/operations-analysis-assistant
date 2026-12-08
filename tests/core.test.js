@@ -54,3 +54,23 @@ test('API configuration, effort metadata, request and response protocol shapes',
   const chat=C.requestBody({baseURL:'https://example.com/v1',protocol:'auto',model:'test',effort:'default'},'s','p');assert.equal(chat.endpoint,'chat/completions');assert.ok(!('reasoning_effort' in chat.body));
   assert.equal(C.responseText({output:[{content:[{type:'output_text',text:'你好'}]}]}),'你好');assert.equal(C.responseText({choices:[{message:{content:'OK'}}]}),'OK');assert.deepEqual(C.jsonContent('```json\n{"rows":[]}\n```'),{rows:[]});
 });
+test('workspace normalizes old backups and interrupted conversations safely',()=>{
+  assert.deepEqual(C.normalizeWorkspace(),{turns:[]});
+  const turns=[null,{id:'x',question:'问题',status:'pending',answer:'',model:'test'},{id:'x',question:'重复',status:'complete',answer:'重复'},{id:'empty',question:'',status:'complete',answer:'空'},{id:'done',question:'问题二',status:'complete',answer:''}];
+  const normalized=C.normalizeWorkspace({turns},true);assert.equal(normalized.turns.length,2);assert.equal(normalized.turns[0].status,'cancelled');assert.match(normalized.turns[0].error,/上次回答未完成/);assert.equal(normalized.turns[1].status,'error');assert.equal(C.normalizeWorkspace({turns}).turns[0].status,'pending');
+});
+test('workspace retains bounded complete conversational pairs, excludes failed turns',()=>{
+  const turns=Array.from({length:15},(_,i)=>({id:String(i),question:'Q'+i,answer:'A'+i,status:'complete'}));
+  turns.push({id:'failed',question:'failed',answer:'',status:'error'});
+  const history=C.workspaceHistory({turns});assert.equal(history.count,12);assert.equal(history.omitted,3);assert.deepEqual(history.messages[0],{role:'user',content:'Q3'});assert.deepEqual(history.messages.at(-1),{role:'assistant',content:'A14'});assert.ok(!JSON.stringify(history).includes('failed'));
+  assert.equal(C.workspaceHistory({turns:[{id:'long',question:'x',answer:'a'.repeat(49000),status:'complete'}]}).count,0);
+});
+test('workspace sends report context and real user/assistant roles for both protocols',()=>{
+  const workspace={turns:[{id:'one',question:'上一个问题',answer:'上一个回答',status:'complete'}]};
+  const base={baseURL:'https://example.com/v1',model:'custom',effort:'high'};
+  const chat=C.workspaceRequest({...base,protocol:'chat'},'system',{product:'Only A'},workspace,'下一步怎么做',2048);
+  assert.deepEqual(chat.body.messages.map(m=>m.role),['system','user','user','assistant','user']);assert.match(chat.body.messages[1].content,/Only A/);assert.equal(chat.body.messages.at(-1).content,'下一步怎么做');assert.equal(chat.body.reasoning_effort,'high');assert.equal(chat.historyCount,1);
+  const responses=C.workspaceRequest({...base,protocol:'responses'},'system',{product:'Only A'},workspace,'下一步怎么做',2048);
+  assert.equal(responses.body.instructions,'system');assert.deepEqual(responses.body.input.map(m=>m.role),['user','user','assistant','user']);assert.deepEqual(responses.body.reasoning,{effort:'high'});assert.equal(responses.body.max_output_tokens,2048);
+  assert.throws(()=>C.workspaceRequest(base,'system',{},workspace,''),/请输入/);assert.throws(()=>C.workspaceRequest(base,'system',{},workspace,'a'.repeat(6001)),/请输入/);assert.throws(()=>C.workspaceRequest(base,'system',{long:'a'.repeat(180001)},workspace,'q'),/报告内容过长/);
+});

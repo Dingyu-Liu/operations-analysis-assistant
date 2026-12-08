@@ -204,6 +204,40 @@
     const official=new URL(config.baseURL).hostname==='api.openai.com';
     return {endpoint:'chat/completions',body:{model:config.model,messages:[{role:'system',content:system},{role:'user',content:prompt}],...(official?{max_completion_tokens:maxTokens}:{max_tokens:maxTokens}),...effort!=='default'?{reasoning_effort:effort}:{}}};
   }
+  function normalizeWorkspace(raw,recoverPending=false) {
+    const seen=new Set();
+    const turns=(Array.isArray(raw?.turns)?raw.turns:[]).slice(-100).flatMap(turn=>{
+      if(!turn||typeof turn.id!=='string'||!turn.id||turn.id.length>100||seen.has(turn.id)||typeof turn.question!=='string'||!turn.question.trim())return [];
+      seen.add(turn.id);
+      let status=['pending','complete','error','cancelled'].includes(turn.status)?turn.status:'error';
+      let error=typeof turn.error==='string'?turn.error.slice(0,2000):'';
+      const answer=typeof turn.answer==='string'?turn.answer.slice(0,100000):'';
+      if(status==='pending'&&recoverPending){status='cancelled';error='上次回答未完成，可以点击重试。';}
+      if(status==='complete'&&!answer.trim()){status='error';error='未收到有效回答，可以点击重试。';}
+      return [{id:turn.id.slice(0,100),question:turn.question.slice(0,6000),answer,status,error,createdAt:typeof turn.createdAt==='string'?turn.createdAt.slice(0,100):'',model:typeof turn.model==='string'?turn.model.slice(0,300):''}];
+    });
+    return {turns};
+  }
+  function workspaceHistory(raw) {
+    const complete=normalizeWorkspace(raw).turns.filter(t=>t.status==='complete');
+    const selected=[];let chars=0;
+    for(const turn of [...complete].reverse()){
+      if(selected.length>=12||chars+turn.question.length+turn.answer.length>48000)break;
+      chars+=turn.question.length+turn.answer.length;selected.unshift(turn);
+    }
+    return {messages:selected.flatMap(t=>[{role:'user',content:t.question},{role:'assistant',content:t.answer}]),count:selected.length,omitted:complete.length-selected.length};
+  }
+  function workspaceRequest(config,system,context,raw,question,maxTokens=8000) {
+    if(typeof question!=='string'||!question.trim()||question.length>6000)throw Error('请输入1至6000字的问题');
+    const reportContext=JSON.stringify({type:'report_context',...context});
+    if(reportContext.length>180000)throw Error('这份报告内容过长，请缩短分析周期后重新生成报告再追问');
+    const history=workspaceHistory(raw);
+    const messages=[{role:'user',content:reportContext},...history.messages,{role:'user',content:question.trim()}];
+    const request=requestBody(config,system,question,maxTokens);
+    if(request.endpoint==='responses')request.body.input=messages;
+    else request.body.messages=[{role:'system',content:system},...messages];
+    return {...request,historyCount:history.count};
+  }
   function responseText(response) {
     if(typeof response.output_text==='string')return response.output_text;
     const content=response.choices?.[0]?.message?.content;
@@ -215,5 +249,5 @@
     const clean=String(text).replace(/^\s*```(?:json)?\s*/,'').replace(/\s*```\s*$/,'').trim();
     try{return JSON.parse(clean);}catch{const start=clean.indexOf('{'),end=clean.lastIndexOf('}');if(start>=0&&end>start)return JSON.parse(clean.slice(start,end+1));throw Error('AI未返回可识别的数据结构，请重试或手动填写');}
   }
-  return {FIELDS,NUMERIC,emptyValues,cleanText,normalizeDate,nextDate,numberValue,normalizeValues,formulas,completeValues,consistency,format,parsePaste,validateRows,compare,weighted,analysisData,localSummary,normalizeBase,protocolFor,effortOptions,requestBody,responseText,jsonContent};
+  return {FIELDS,NUMERIC,emptyValues,cleanText,normalizeDate,nextDate,numberValue,normalizeValues,formulas,completeValues,consistency,format,parsePaste,validateRows,compare,weighted,analysisData,localSummary,normalizeBase,protocolFor,effortOptions,requestBody,normalizeWorkspace,workspaceHistory,workspaceRequest,responseText,jsonContent};
 });
