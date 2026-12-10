@@ -170,6 +170,24 @@
     const aggregate=rows=>Object.fromEntries(NUMERIC.map(f=>[f.key,weighted(rows,f.key)]));
     return {product:product.name,currency:product.currency||'USD',latest,previous,comparison:compare(latest,previous),records:selected,rangeDays:days,near3:{count:window(3).length,averages:aggregate(window(3))},near7:{count:window(7).length,averages:aggregate(window(7))},gapDays:previous?Math.round((new Date(latest.date)-new Date(previous.date))/86400000):null,issues:consistency(latest.values)};
   }
+  function reportDataChanged(data,product) {
+    const records=product.records.filter(row=>row.date<=data.latest.date);
+    if(!records.length)return true;
+    const current=analysisData({...product,records},data.rangeDays);
+    const rowValue=row=>row?{date:row.date,values:FIELDS.map(f=>row.values[f.key]??(f.kind==='text'?'':null))}:null;
+    const signature=d=>JSON.stringify({records:d.records.map(rowValue),previous:rowValue(d.previous)});
+    return signature(data)!==signature(current);
+  }
+  function restoreReportData(raw,product) {
+    const days=[0,7,14,30].includes(raw.rangeDays)?raw.rangeDays:7;
+    // A historical report keeps its original rows even after a daily record is deleted.
+    const source=Array.isArray(raw.records)&&raw.records.length?raw.records:product.records.filter(row=>row.date<=raw.latest.date);
+    const rows=[...source];
+    if(raw.previous&&!rows.some(row=>row.date===raw.previous.date))rows.push(raw.previous);
+    const records=validateRows(rows);
+    if(!records.length||records.some(row=>row.date>raw.latest.date)||!records.some(row=>row.date===raw.latest.date))throw Error('备份中的报告日期与数据不一致');
+    return analysisData({...product,records},days);
+  }
   function localSummary(data) {
     const v=data.latest.values, p=data.previous?.values, notes=[],actions=[];
     if(v.profit!==null)notes.push(v.profit>=0?`最新一天扣广告费后结余${v.profit.toFixed(2)}。`:`最新一天扣广告费后亏损${Math.abs(v.profit).toFixed(2)}。`);
@@ -249,5 +267,5 @@
     const clean=String(text).replace(/^\s*```(?:json)?\s*/,'').replace(/\s*```\s*$/,'').trim();
     try{return JSON.parse(clean);}catch{const start=clean.indexOf('{'),end=clean.lastIndexOf('}');if(start>=0&&end>start)return JSON.parse(clean.slice(start,end+1));throw Error('AI未返回可识别的数据结构，请重试或手动填写');}
   }
-  return {FIELDS,NUMERIC,emptyValues,cleanText,normalizeDate,nextDate,numberValue,normalizeValues,formulas,completeValues,consistency,format,parsePaste,validateRows,compare,weighted,analysisData,localSummary,normalizeBase,protocolFor,effortOptions,requestBody,normalizeWorkspace,workspaceHistory,workspaceRequest,responseText,jsonContent};
+  return {FIELDS,NUMERIC,emptyValues,cleanText,normalizeDate,nextDate,numberValue,normalizeValues,formulas,completeValues,consistency,format,parsePaste,validateRows,compare,weighted,analysisData,reportDataChanged,restoreReportData,localSummary,normalizeBase,protocolFor,effortOptions,requestBody,normalizeWorkspace,workspaceHistory,workspaceRequest,responseText,jsonContent};
 });

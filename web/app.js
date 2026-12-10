@@ -12,7 +12,7 @@ let state={version:1,products:[],profiles:[],reports:[],activeProductId:null,act
 let settingsSaving=false;
 let route='products',settingsId=null,settingsDraft=null,settingsModelTimer=null,modelSequence=0;
 let editor=null,analysisBusy=false,analysisRequest=null,currentReportId=null,toastTimer,saveQueue=Promise.resolve(),mutationQueue=Promise.resolve();
-const pending=new Map();
+const pending=new Map(),deletingRecords=new Set();
 window.DesktopBridge={receive(message){const entry=pending.get(message.id);if(!entry)return;pending.delete(message.id);message.error?entry.reject(Error(message.error)):entry.resolve(message.result);}};
 function native(action,payload={}){
   const id=uid();
@@ -70,14 +70,38 @@ function renderProduct(){
   $('#main-content').innerHTML=`<header class="page-header"><div><div class="eyebrow">产品日报 / PRODUCT OPERATIONS</div><h1>${esc(product.name)}</h1><p class="page-subtitle">${records.length} 天已确认数据${latest?' · 最近更新 '+esc(latest.date):' · '+esc(product.currency||'USD')}</p></div><div class="row"><button class="button" id="export-csv" ${!records.length?'disabled':''}>导出表格</button><button class="button primary" id="new-day">＋ ${records.length?'填写下一天':'录入第一天'}</button></div></header>
   <div class="stats-grid">${stats.map(([key,label])=>`<section class="stat"><div class="stat-label">${label}</div><div class="stat-value ${key==='profit'&&latest?.values.profit!==null?(latest?.values.profit<0?'negative':'positive'):''}">${latest?esc(fmt(latest.values[key],key,product)):'—'}</div><div class="stat-note">${latest?esc(latest.date):'确认首日数据后显示'}${key==='profit'?' · 未扣其他成本':''}</div></section>`).join('')}</div>
   <section class="panel"><div class="panel-head"><div><h2>每日数据</h2><p class="panel-sub">日期固定在左侧，其余指标按原表顺序排列</p></div><span class="badge success">确认后固定记录</span></div>
-  ${records.length?`<div class="table-scroll"><table class="daily-table"><thead><tr><th class="date-cell">数据日期</th>${C.FIELDS.map(f=>`<th>${esc(f.label)}<span>${esc(f.kind==='money'?moneySymbol(product):f.unit||'备注')}</span></th>`).join('')}</tr></thead><tbody>${records.map(r=>`<tr><td class="date-cell">${esc(r.date)}<small>✓ 已确认</small></td>${C.FIELDS.map(f=>`<td class="${f.kind==='text'?'note-cell':''} ${f.key==='profit'&&r.values.profit!==null?(r.values.profit<0?'negative':'positive'):''}" title="${esc(fmt(r.values[f.key],f.key,product))}">${esc(fmt(r.values[f.key],f.key,product))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:`<div class="empty-table"><strong>这个产品还没有日报</strong>可以手动填写，也可以一次粘贴一行或多天表格数据。</div>`}
+  ${records.length?`<div class="table-scroll"><table class="daily-table"><thead><tr><th class="date-cell">数据日期</th>${C.FIELDS.map(f=>`<th>${esc(f.label)}<span>${esc(f.kind==='money'?moneySymbol(product):f.unit||'备注')}</span></th>`).join('')}</tr></thead><tbody>${records.map(r=>`<tr><td class="date-cell">${esc(r.date)}<div class="date-actions"><small>✓ 已确认</small><button class="button small danger delete-record" data-delete-date="${esc(r.date)}" aria-label="删除 ${esc(r.date)} 的数据" ${deletingRecords.has(product.id+':'+r.date)?'disabled':''}>删除</button></div></td>${C.FIELDS.map(f=>`<td class="${f.kind==='text'?'note-cell':''} ${f.key==='profit'&&r.values.profit!==null?(r.values.profit<0?'negative':'positive'):''}" title="${esc(fmt(r.values[f.key],f.key,product))}">${esc(fmt(r.values[f.key],f.key,product))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:`<div class="empty-table"><strong>这个产品还没有日报</strong>可以手动填写，也可以一次粘贴一行或多天表格数据。</div>`}
   <div class="table-footer"><span>缺失数据保留为空，不按 0 计算</span><button class="button small" id="table-next">＋ 填写下一天</button></div>${metricGuide()}</section>
   <section class="panel analysis-section"><div class="panel-head"><div><h2>近期变化分析</h2><p class="panel-sub">先计算真实变化，再结合 AI 给出判断和运营建议</p></div><div class="analysis-controls"><select id="analysis-range" aria-label="分析周期"><option value="7">最近7天</option><option value="14">最近14天</option><option value="30">最近30天</option><option value="0">全部数据</option></select><select id="analysis-profile" aria-label="分析使用的AI">${profileOptions()}</select><button class="button dark" id="start-analysis" ${!records.length||analysisBusy?'disabled':''}>${analysisBusy?'<span class="spinner"></span>分析中…':'开始分析'}</button><button class="button small" id="cancel-analysis" ${!analysisBusy?'hidden':''}>取消</button></div></div>
   <div id="report-view">${report?renderReport(report,product):'<div class="analysis-placeholder">确认数据后点击“开始分析”，查看总体表现、逐项变化和排查建议。未配置 AI 时也可生成基础分析。</div>'}</div></section>`;
   on('#new-day','click',()=>openEditor(product));on('#table-next','click',()=>openEditor(product));on('#export-csv','click',()=>exportCSV(product));
+  $$('[data-delete-date]').forEach(button=>button.addEventListener('click',()=>deleteDailyRecord(product.id,button.dataset.deleteDate)));
   on('#start-analysis','click',()=>runAnalysis(product,Number($('#analysis-range').value)));
   on('#analysis-profile','change',async event=>{const id=event.target.value||null;try{await transaction(()=>{state.activeProfileId=id;});renderSidebar();const report=selectedReport(product);if(report)refreshWorkspace(report.id);}catch(error){toast(errorText(error));$('#analysis-profile').value=state.activeProfileId||'';}});
   on('#cancel-analysis','click',cancelAnalysis);bindReportControls(product);
+}
+async function deleteDailyRecord(productId,date){
+  const key=productId+':'+date;if(deletingRecords.has(key))return;
+  const product=state.products.find(p=>p.id===productId),record=product?.records.find(r=>r.date===date);if(!record)return;
+  deletingRecords.add(key);
+  try{
+    if(!window.confirm(`确定删除“${product.name}”在 ${date} 的每日数据？\n\n删除后可重新填写这个日期。已有分析报告和对话会保留为历史记录，涉及旧数据的报告需重新分析。`))return;
+    $$('[data-delete-date]').filter(button=>button.dataset.deleteDate===date).forEach(button=>{button.disabled=true;button.textContent='删除中…';});
+    const original=JSON.stringify(record);
+    await transaction(()=>{
+      const target=state.products.find(p=>p.id===productId),current=target?.records.find(r=>r.date===date);
+      if(!current||JSON.stringify(current)!==original)throw Error('这天的数据已发生变化，请刷新后重新确认');
+      target.records=target.records.filter(r=>r.date!==date);
+    });
+    toast(`已删除 ${date} 的数据，可重新录入该日期。`);
+  }catch(error){toast('删除未完成，数据已保留：'+errorText(error));}
+  finally{
+    deletingRecords.delete(key);renderSidebar();
+    if(route==='products'&&state.activeProductId===productId)renderProduct();
+  }
+}
+function reportDataNotice(report,product=state.products.find(p=>p.id===report.productId)){
+  return product&&C.reportDataChanged(report.data,product)?'本报告对应的每日数据已变更（删除、重新录入或补录），以下保留原报告及对话，仅供历史参考。请补齐正确数据后点击“开始分析”生成新报告。':'';
 }
 function deltaLabel(change,field,product){
   if(change.delta===null)return '—';
@@ -99,6 +123,7 @@ function renderReport(report,product){
   const d=report.data,local=report.local;
   const history=state.reports.filter(r=>r.productId===product.id);
   return `<div class="report-content"><div class="row spread"><span class="badge ${report.aiText?'success':''}">${report.aiText?'AI + 数据计算':'基础分析'}</span><small class="muted">${esc(report.createdAt)} · 截至 ${esc(d.latest.date)}</small></div>
+    ${reportDataNotice(report,product)?`<div class="notice warning report-data-warning" role="status">${esc(reportDataNotice(report,product))}</div>`:''}
     <div class="report-title"><h3>总体表现</h3><button class="button small" id="export-report">导出报告</button></div><div class="report-summary">${esc(local.summary)}</div>
     ${d.gapDays&&d.gapDays!==1?`<div class="notice warning">上一条数据为${esc(d.previous.date)}，相隔${d.gapDays}天，下面是较上次记录的变化。</div>`:''}
     ${d.issues.length?`<div class="notice warning">${d.issues.map(esc).join('<br>')}</div>`:''}
@@ -143,7 +168,7 @@ function bindReportControls(product){
   bindWorkspace(selectedReport(product));
   on('#report-next','click',()=>openEditor(product));
   on('#report-history','change',event=>{currentReportId=event.target.value;renderProduct();});
-  on('#export-report','click',async()=>{const report=state.reports.find(r=>r.id===currentReportId&&r.productId===product.id)||[...state.reports].reverse().find(r=>r.productId===product.id);if(!report)return;const text=`# ${product.name} 运营分析\n\n截至：${report.data.latest.date}\n生成时间：${report.createdAt}\n\n${report.local.summary}\n\n`+C.FIELDS.map((f,i)=>{const c=report.data.comparison[i];return `${f.label}：${C.format(c.current,f,moneySymbol(product))}；变化：${deltaLabel(c,f,product)}`;}).join('\n')+'\n\n'+(report.aiText||report.local.actions.join('\n'))+'\n\n'+report.local.limits.join('\n')+(workspaceView(report).turns.length?'\n\n# AI 工作区\n\n'+workspaceMarkdown(report):'');try{if(await native('export',{name:`${safeFilename(product.name)}-${report.data.latest.date}-分析.md`,content:text}))toast('报告已导出');}catch(error){toast(errorText(error));}});
+  on('#export-report','click',async()=>{const report=state.reports.find(r=>r.id===currentReportId&&r.productId===product.id)||[...state.reports].reverse().find(r=>r.productId===product.id);if(!report)return;const text=`# ${product.name} 运营分析\n\n截至：${report.data.latest.date}\n生成时间：${report.createdAt}\n\n${reportDataNotice(report,product)?reportDataNotice(report,product)+'\n\n':''}${report.local.summary}\n\n`+C.FIELDS.map((f,i)=>{const c=report.data.comparison[i];return `${f.label}：${C.format(c.current,f,moneySymbol(product))}；变化：${deltaLabel(c,f,product)}`;}).join('\n')+'\n\n'+(report.aiText||report.local.actions.join('\n'))+'\n\n'+report.local.limits.join('\n')+(workspaceView(report).turns.length?'\n\n# AI 工作区\n\n'+workspaceMarkdown(report):'');try{if(await native('export',{name:`${safeFilename(product.name)}-${report.data.latest.date}-分析.md`,content:text}))toast('报告已导出');}catch(error){toast(errorText(error));}});
 }
 function showModal(html){$('#modal-root').innerHTML=`<div class="modal-backdrop">${html}</div>`;const modal=$('#modal-root .modal');modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');modal.setAttribute('aria-label',$('h2',modal)?.textContent||'填写数据');$$('[data-close]',modal).forEach(el=>el.addEventListener('click',closeModal));setTimeout(()=>$('input,button,textarea,select',modal)?.focus(),0);}
 function closeModal(){if(editor?.busy){toast('正在识别或保存，请稍候');return;}if(editor?.dirty&&!window.confirm('尚未确认的数据不会成为正式记录。确定关闭吗？'))return;editor=null;$('#modal-root').innerHTML='';}
@@ -159,7 +184,7 @@ function openEditor(product){
   const latest=latestRecord(product),date=latest?C.nextDate(latest.date):today();
   editor={productId:product.id,rows:[{date,values:C.emptyValues(),computed:[]}],selected:0,busy:false,dirty:false,warnings:[]};
   showModal(`<section class="modal"><div class="modal-header"><div><div class="step-label">DAILY ENTRY</div><h2>${esc(product.name)} · 填写日报</h2><p>识别结果仅填入草稿，核对确认后才会固定为当天数据</p></div><button class="close-button" data-close aria-label="关闭日报">×</button></div><div class="modal-body"><div class="editor-top"><div class="field"><label for="entry-date">数据日期</label><input id="entry-date" type="date" value="${date}"></div><div><span class="badge">${latest?'上一条 '+esc(latest.date):'第一天记录'}</span></div></div>
-  <div class="paste-block"><div class="row spread"><div><div class="step-label">01 / 一次粘贴</div><h3>把原表数据复制到这里</h3></div><span class="small muted">支持表头、整行、多个日期</span></div><textarea id="paste-data" placeholder="可以粘贴飞书 / Excel 的表格，或“收入：63.21”这样的文字。建议连同表头一起复制。"></textarea><div class="paste-actions"><small id="recognize-method">标准表格本机识别，复杂内容交给所选 AI</small><button class="button dark" id="recognize-data">智能识别并填入</button></div></div>
+  <div class="paste-block"><div class="row spread"><div><div class="step-label">01 / 一次粘贴</div><h3>把原表数据复制到这里</h3></div><span class="small muted">支持表头、整行、多个日期</span></div><textarea id="paste-data" placeholder="可以粘贴飞书 / Excel 的表格，或“收入：68”这样的文字。建议连同表头一起复制。"></textarea><div class="paste-actions"><small id="recognize-method">标准表格本机识别，复杂内容交给所选 AI</small><button class="button dark" id="recognize-data">智能识别并填入</button></div></div>
   <div class="entry-review-title"><div><div class="step-label">02 / 核对数据</div><h3>按原表从左到右填写</h3></div><button class="button small" id="complete-values">按公式补齐空项</button></div><div id="batch-tabs" class="batch-tabs" hidden></div><div class="entry-grid">${C.FIELDS.map((f,i)=>`<div class="field ${f.kind==='text'?'notes-field':''}"><label for="entry-${f.key}">${String(i+1).padStart(2,'0')} · ${esc(f.label)} <em id="computed-${f.key}" hidden>计算</em></label>${f.key==='request'?`<textarea id="entry-${f.key}" data-metric="${f.key}" rows="2" maxlength="2000" placeholder="选填"></textarea>`:`<input id="entry-${f.key}" data-metric="${f.key}" type="text" maxlength="${f.kind==='text'?2000:40}" ${f.kind!=='text'?'inputmode="decimal"':''} placeholder="${f.kind==='percent'?'填百分数，如74.18':f.kind==='text'?'选填':f.negative?'亏损填负数':f.kind==='money'?moneySymbol(product):'未填'}">`}</div>`).join('')}</div><div id="entry-warnings" class="editor-warnings"></div><div class="status-line" id="entry-status" role="status" aria-live="polite"></div></div><div class="modal-footer"><small id="save-count">确认保存 1 天数据 · 保存后不会被识别结果覆盖</small><div class="row"><button class="button" data-close>取消</button><button class="button primary" id="save-entry">核对无误，确认保存</button></div></div></section>`);
   on('#recognize-data','click',recognizeData);on('#complete-values','click',completeEditor);on('#save-entry','click',saveEntries);
   on('#entry-date','change',()=>{editor.dirty=true;captureEditor();renderEntryWarnings();});
@@ -339,7 +364,7 @@ async function importBackup(){
   try{const text=await native('import');if(!text)return;const backup=JSON.parse(text);if(backup.format!=='ops-insight-backup'||backup.version!==1||!Array.isArray(backup.products)||backup.products.length>500)throw Error('不是受支持的运营分析助手备份');
     const imported=backup.products.map(p=>{if(typeof p.name!=='string'||!p.name.trim()||!Array.isArray(p.records))throw Error('备份中的产品格式无效');const rows=C.validateRows(p.records);return {id:uid(),name:p.name.trim().slice(0,80),currency:['USD','CNY'].includes(p.currency)?p.currency:'USD',records:rows.map(r=>({...r,id:uid(),confirmedAt:new Date().toISOString()})),createdAt:new Date().toISOString(),oldId:p.id};});
     if(!window.confirm(`将新增导入 ${imported.length} 个产品、${imported.reduce((s,p)=>s+p.records.length,0)} 天数据。同名产品会加“导入”后缀，已有数据不会覆盖。确认导入吗？`))return;
-    await transaction(()=>{const mapping=new Map();for(const p of imported){mapping.set(p.oldId,p.id);delete p.oldId;let name=p.name,suffix=1;while(state.products.some(x=>x.name===name))name=p.name+`（导入${suffix++}）`;p.name=name;state.products.push(p);}if(!state.activeProductId)state.activeProductId=imported[0]?.id;for(const r of (Array.isArray(backup.reports)?backup.reports:[]).slice(0,2000)){if(!r||!mapping.has(r.productId)||!C.normalizeDate(r.data?.latest?.date)||typeof r.createdAt!=='string')continue;const product=state.products.find(p=>p.id===mapping.get(r.productId));const records=product.records.filter(row=>row.date<=r.data.latest.date);if(!records.length)continue;const days=[0,7,14,30].includes(r.data.rangeDays)?r.data.rangeDays:7;const data=C.analysisData({...product,records},days);state.reports.push({id:uid(),productId:product.id,createdAt:r.createdAt.slice(0,100),data,local:C.localSummary(data),aiText:typeof r.aiText==='string'?r.aiText.slice(0,100000):'',aiError:'',model:typeof r.model==='string'?r.model.slice(0,300):'',workspace:C.normalizeWorkspace(r.workspace,true)});}});
+    await transaction(()=>{const mapping=new Map();for(const p of imported){mapping.set(p.oldId,p.id);delete p.oldId;let name=p.name,suffix=1;while(state.products.some(x=>x.name===name))name=p.name+`（导入${suffix++}）`;p.name=name;state.products.push(p);}if(!state.activeProductId)state.activeProductId=imported[0]?.id;for(const r of (Array.isArray(backup.reports)?backup.reports:[]).slice(0,2000)){if(!r||!mapping.has(r.productId)||!C.normalizeDate(r.data?.latest?.date)||typeof r.createdAt!=='string')continue;const product=state.products.find(p=>p.id===mapping.get(r.productId));const data=C.restoreReportData(r.data,product);state.reports.push({id:uid(),productId:product.id,createdAt:r.createdAt.slice(0,100),data,local:C.localSummary(data),aiText:typeof r.aiText==='string'?r.aiText.slice(0,100000):'',aiError:'',model:typeof r.model==='string'?r.model.slice(0,300):'',workspace:C.normalizeWorkspace(r.workspace,true)});}});
     renderSidebar();toast('备份已导入，AI密钥保持本机配置');
   }catch(error){toast('导入未完成：'+errorText(error));}
 }

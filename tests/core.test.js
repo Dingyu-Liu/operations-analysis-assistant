@@ -74,3 +74,15 @@ test('workspace sends report context and real user/assistant roles for both prot
   assert.equal(responses.body.instructions,'system');assert.deepEqual(responses.body.input.map(m=>m.role),['user','user','assistant','user']);assert.deepEqual(responses.body.reasoning,{effort:'high'});assert.equal(responses.body.max_output_tokens,2048);
   assert.throws(()=>C.workspaceRequest(base,'system',{},workspace,''),/请输入/);assert.throws(()=>C.workspaceRequest(base,'system',{},workspace,'a'.repeat(6001)),/请输入/);assert.throws(()=>C.workspaceRequest(base,'system',{long:'a'.repeat(180001)},workspace,'q'),/报告内容过长/);
 });
+test('report history detects deleted/corrected rows without invalidating for a later day or new IDs',()=>{
+  const product={name:'测试',records:[row('2026-11-01',baseline),row('2026-12-07',baseline)]};
+  const data=C.analysisData(product,7);
+  assert.equal(C.reportDataChanged(data,{...product,records:[...product.records,row('2026-12-08',baseline)]}),false);
+  assert.equal(C.reportDataChanged(data,{...product,records:product.records.map(r=>({...r,id:'new'}))}),false);
+  assert.equal(C.reportDataChanged(data,{...product,records:[product.records[1]]}),true,'previous comparison may be outside the analysis window');
+  assert.equal(C.reportDataChanged(data,{...product,records:[]}),true);
+  assert.equal(C.reportDataChanged(data,{...product,records:[product.records[0],row('2026-12-07',{...baseline,revenue:99})]}),true);
+  const restored=C.restoreReportData(data,{...product,records:[]});
+  assert.equal(restored.previous.date,'2026-11-01');assert.equal(restored.records.length,1);assert.deepEqual(restored.near7,data.near7);
+  assert.throws(()=>C.restoreReportData({...data,latest:{date:'2026-12-08'}},product),/日期与数据不一致/);
+});
